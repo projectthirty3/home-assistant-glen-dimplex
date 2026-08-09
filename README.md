@@ -5,7 +5,8 @@ This is to integrate Glen Dimplex DUOCOOL fans into Home Assistant using the [Tu
 **MAKE SURE YOU TAKE A BACK UP OF YOUR SYSTEM.**
 **OPERATE AT YOUR OWN RISK**
 
-Get Tuya Local integration setup as per their instructions
+Get Tuya Local integration setup as per their instructions.
+
 You should then be able to discover how to register your device
 
 * Copy `/www/glen-dimplex-fan-card.js` to your `/homeassistant/www/` folder
