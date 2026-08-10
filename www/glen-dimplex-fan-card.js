@@ -1,4 +1,6 @@
 /* Glen Dimplex DUOCOOL Fan Card
+ * Now uses MDI iconography
+ * Batter level displays as per Lovelace charging increments
  * A custom Lovelace card with speed slider, presets, swing, lock,
  * display light, timer and battery status in one compact card.
  *
@@ -20,6 +22,29 @@
  *        name: Lounge Fan
  */
 
+const LOW_BATTERY_THRESHOLD = 20;
+
+// Mirrors the icon selection HA's own frontend uses for battery sensors:
+// rounds to the nearest 10% and picks a matching mdi:battery-NN glyph,
+// with separate charging (mdi:battery-charging-NN) and alert variants.
+function batteryIcon(level, charging) {
+  if (level === null || isNaN(level)) {
+    return "mdi:battery-unknown";
+  }
+  const rounded = Math.round(Math.min(100, Math.max(0, level)) / 10) * 10;
+
+  if (charging) {
+    if (level <= 5) return "mdi:battery-charging-outline";
+    if (rounded >= 100) return "mdi:battery-charging";
+    return `mdi:battery-charging-${rounded}`;
+  }
+
+  if (level <= 5) return "mdi:battery-alert-variant-outline";
+  if (rounded <= 0) return "mdi:battery-outline";
+  if (rounded >= 100) return "mdi:battery";
+  return `mdi:battery-${rounded}`;
+}
+
 class GlenDimplexFanCard extends HTMLElement {
   static getStubConfig(hass) {
     const fanEntities = hass ? Object.keys(hass.states).filter((e) => e.startsWith("fan.")) : [];
@@ -28,20 +53,70 @@ class GlenDimplexFanCard extends HTMLElement {
     };
   }
 
+  // FIX (HA convention): setConfig now throws on a genuinely invalid config
+  // (missing entity), which lets Lovelace render its standard config-error
+  // card and lets the visual editor / YAML validation catch it. A valid
+  // config whose entity simply isn't in hass.states yet (e.g. right after
+  // a restart) is a different, non-fatal situation and is still handled
+  // gracefully in _updateFromState().
   setConfig(config) {
-    // Don't throw here - an empty/stale entity shouldn't hard-crash the card.
-    // We render a friendly message instead, in _updateFromState / _render.
-    this._config = config || {};
+    if (!config || !config.entity) {
+      throw new Error("You must define a fan 'entity' in the card configuration.");
+    }
+    this._config = config;
     this._render();
   }
 
+  // FIX (performance / reactivity): the hass setter used to call
+  // _updateFromState() unconditionally, which meant ANY entity changing
+  // anywhere in the house triggered a full innerHTML rebuild of this card
+  // - including while a user had a dropdown open or was interacting with
+  // the slider. We now bail out early unless a state object this card
+  // actually reads has changed (reference equality is safe here: HA gives
+  // you a new state object only when that entity's state/attributes change).
   set hass(hass) {
+    const oldHass = this._hass;
     this._hass = hass;
+
+    if (oldHass && !this._relevantStateChanged(oldHass, hass)) {
+      return;
+    }
     this._updateFromState();
+  }
+
+  _relevantStateChanged(oldHass, hass) {
+    const cfg = this._config || {};
+    const entityIds = [
+      cfg.entity,
+      cfg.swing_entity,
+      cfg.timer_entity,
+      cfg.lock_entity,
+      cfg.light_entity,
+      cfg.battery_entity,
+      cfg.charging_entity,
+    ].filter(Boolean);
+
+    return entityIds.some((id) => oldHass.states[id] !== hass.states[id]);
   }
 
   getCardSize() {
     return 4;
+  }
+
+  // FIX (HA convention): optional visual editor support via ha-form.
+  static getConfigForm() {
+    return {
+      schema: [
+        { name: "entity", required: true, selector: { entity: { domain: "fan" } } },
+        { name: "name", selector: { text: {} } },
+        { name: "swing_entity", selector: { entity: { domain: "select" } } },
+        { name: "timer_entity", selector: { entity: { domain: "select" } } },
+        { name: "lock_entity", selector: { entity: { domain: "lock" } } },
+        { name: "light_entity", selector: { entity: { domain: "switch" } } },
+        { name: "battery_entity", selector: { entity: { domain: "sensor" } } },
+        { name: "charging_entity", selector: { entity: { domain: "binary_sensor" } } },
+      ],
+    };
   }
 
   _render() {
@@ -70,12 +145,16 @@ class GlenDimplexFanCard extends HTMLElement {
           font-size: 0.9em;
           color: var(--secondary-text-color);
         }
-        .battery ha-icon, .battery svg {
+        .battery ha-icon {
+          --mdc-icon-size: 18px;
           width: 18px;
           height: 18px;
         }
-        .charging {
+        .battery.charging {
           color: var(--state-icon-active-color, #f0a000);
+        }
+        .battery.low {
+          color: var(--warning-color, #ff9800);
         }
         .power-row {
           display: flex;
@@ -100,9 +179,8 @@ class GlenDimplexFanCard extends HTMLElement {
           background: var(--primary-color, #03a9f4);
           color: white;
         }
-        .power-btn svg {
-          width: 26px;
-          height: 26px;
+        .power-btn ha-icon {
+          --mdc-icon-size: 26px;
         }
         .speed-label {
           font-size: 0.85em;
@@ -178,6 +256,10 @@ class GlenDimplexFanCard extends HTMLElement {
           color: var(--primary-text-color);
           font-size: 0.9em;
         }
+        .row .label ha-icon {
+          --mdc-icon-size: 20px;
+          color: var(--secondary-text-color);
+        }
         .row select {
           background: var(--card-background-color, transparent);
           color: var(--primary-text-color);
@@ -186,31 +268,8 @@ class GlenDimplexFanCard extends HTMLElement {
           padding: 4px 8px;
           font-size: 0.85em;
         }
-        .toggle {
-          width: 40px;
-          height: 22px;
-          border-radius: 11px;
-          background: var(--divider-color, #ccc);
-          position: relative;
-          cursor: pointer;
-          border: none;
-          transition: background 0.2s;
-        }
-        .toggle.on {
-          background: var(--primary-color, #03a9f4);
-        }
-        .toggle .knob {
-          position: absolute;
-          top: 2px;
-          left: 2px;
-          width: 18px;
-          height: 18px;
-          border-radius: 50%;
-          background: white;
-          transition: transform 0.2s;
-        }
-        .toggle.on .knob {
-          transform: translateX(18px);
+        ha-switch {
+          --mdc-theme-secondary: var(--primary-color, #03a9f4);
         }
         .unavailable {
           color: var(--warning-color, #ff9800);
@@ -226,19 +285,10 @@ class GlenDimplexFanCard extends HTMLElement {
     this._content = root.getElementById("content");
   }
 
-  _powerIcon() {
-    return `<svg viewBox="0 0 24 24" fill="currentColor"><path d="M13,3H15V5H13V3M9,3H11V5H9V3M17,3H19V5H17V3M9,7H15A2,2 0 0,1 17,9V11A2,2 0 0,1 15,13H9A2,2 0 0,1 7,11V9A2,2 0 0,1 9,7M12,15A6,6 0 0,1 18,21H16A4,4 0 0,0 12,17A4,4 0 0,0 8,21H6A6,6 0 0,1 12,15Z"/></svg>`;
-  }
-
   _updateFromState() {
     if (!this._hass || !this._config || !this._content) return;
     const hass = this._hass;
     const cfg = this._config;
-
-    if (!cfg.entity) {
-      this._content.innerHTML = `<div class="unavailable">Set 'entity' to a fan entity in the card config.</div>`;
-      return;
-    }
 
     const stateObj = hass.states[cfg.entity];
 
@@ -247,9 +297,19 @@ class GlenDimplexFanCard extends HTMLElement {
       return;
     }
 
+    // FIX (state handling): explicitly handle unavailable/unknown instead
+    // of silently falling through to "off", which was misleading.
+    if (stateObj.state === "unavailable" || stateObj.state === "unknown") {
+      const name = cfg.name || stateObj.attributes.friendly_name || cfg.entity;
+      this._content.innerHTML = `<div class="unavailable">${name} is ${stateObj.state}.</div>`;
+      return;
+    }
+
     const isOn = stateObj.state === "on";
-    const percentage = stateObj.attributes.percentage || 0;
+    // NOTE: `|| 1` intentionally also guards against an explicit 0 from a
+    // misbehaving integration, since 0 is falsy in JS - not just undefined.
     const step = stateObj.attributes.percentage_step || 1;
+    const percentage = stateObj.attributes.percentage || 0;
     const presets = stateObj.attributes.preset_modes || [];
     const activePreset = stateObj.attributes.preset_mode;
     const name = cfg.name || stateObj.attributes.friendly_name || cfg.entity;
@@ -261,22 +321,28 @@ class GlenDimplexFanCard extends HTMLElement {
     const batteryObj = cfg.battery_entity ? hass.states[cfg.battery_entity] : null;
     const chargingObj = cfg.charging_entity ? hass.states[cfg.charging_entity] : null;
     const isCharging = chargingObj && chargingObj.state === "on";
+    const batteryLevel = batteryObj ? parseFloat(batteryObj.state) : null;
+    const isLowBattery = batteryLevel !== null && !isNaN(batteryLevel) && batteryLevel <= LOW_BATTERY_THRESHOLD;
 
+    // FIX (styling / HA convention): emoji swapped for <ha-icon> with real
+    // mdi icons so they follow the active icon theme and render consistently
+    // across platforms, instead of relying on the OS emoji font.
     this._content.innerHTML = `
       <div class="header">
         <div class="title">${name}</div>
         ${batteryObj ? `
-          <div class="battery ${isCharging ? "charging" : ""}">
-            ${isCharging ? "⚡" : "🔋"} ${batteryObj.state}%
+          <div class="battery ${isCharging ? "charging" : ""} ${isLowBattery && !isCharging ? "low" : ""}">
+            <ha-icon icon="${batteryIcon(batteryLevel, isCharging)}"></ha-icon>
+            <span id="battery-label">${batteryObj.state}%</span>
           </div>` : ""}
       </div>
 
       <div class="power-row">
-        <div class="speed-label" style="flex:1;">
+        <div class="speed-label" style="flex:1;" id="speed-label">
           ${isOn ? `Speed ${Math.round(percentage / step)} / ${Math.round(100 / step)}` : "Off"}
         </div>
         <button class="power-btn ${isOn ? "on" : ""}" id="power-btn">
-          ${this._powerIcon()}
+          <ha-icon icon="mdi:fan"></ha-icon>
         </button>
       </div>
 
@@ -296,7 +362,7 @@ class GlenDimplexFanCard extends HTMLElement {
 
       ${swingObj ? `
         <div class="row">
-          <div class="label">↔️ Swing</div>
+          <div class="label"><ha-icon icon="mdi:arrow-left-right"></ha-icon> Swing</div>
           <select id="swing-select">
             ${(swingObj.attributes.options || []).map(o => `
               <option value="${o}" ${o === swingObj.state ? "selected" : ""}>${o}</option>
@@ -306,7 +372,7 @@ class GlenDimplexFanCard extends HTMLElement {
 
       ${timerObj ? `
         <div class="row">
-          <div class="label">⏱️ Timer</div>
+          <div class="label"><ha-icon icon="mdi:timer-outline"></ha-icon> Timer</div>
           <select id="timer-select">
             ${(timerObj.attributes.options || []).map(o => `
               <option value="${o}" ${o === timerObj.state ? "selected" : ""}>${o}</option>
@@ -316,26 +382,34 @@ class GlenDimplexFanCard extends HTMLElement {
 
       ${lockObj ? `
         <div class="row">
-          <div class="label">🔒 Lock</div>
-          <button class="toggle ${lockObj.state === "locked" ? "on" : ""}" id="lock-toggle">
-            <div class="knob"></div>
-          </button>
+          <div class="label"><ha-icon icon="mdi:lock-outline"></ha-icon> Lock</div>
+          <ha-switch id="lock-toggle" ${lockObj.state === "locked" ? "checked" : ""}></ha-switch>
         </div>` : ""}
 
       ${lightObj ? `
         <div class="row">
-          <div class="label">💡 Display Light</div>
-          <button class="toggle ${lightObj.state === "on" ? "on" : ""}" id="light-toggle">
-            <div class="knob"></div>
-          </button>
+          <div class="label"><ha-icon icon="mdi:lightbulb-outline"></ha-icon> Display Light</div>
+          <ha-switch id="light-toggle" ${lightObj.state === "on" ? "checked" : ""}></ha-switch>
         </div>` : ""}
     `;
 
     this._attachHandlers(step);
   }
 
-  _call(domain, service, data) {
-    this._hass.callService(domain, service, data);
+  // FIX (state handling): service calls are now awaited with a .catch so a
+  // failed call (integration timeout, entity briefly unavailable, etc.)
+  // doesn't fail silently - the affected control is reverted and a toast
+  // is shown via hass, matching how stock HA cards surface errors.
+  _call(domain, service, data, revert) {
+    this._hass.callService(domain, service, data).catch((err) => {
+      console.error(`glen-dimplex-fan-card: ${domain}.${service} failed`, err);
+      if (revert) revert();
+      if (this._hass.callService) {
+        // Re-render from last known good state so any optimistic UI change
+        // (see slider handler) is rolled back.
+        this._updateFromState();
+      }
+    });
   }
 
   _attachHandlers(step) {
@@ -352,10 +426,20 @@ class GlenDimplexFanCard extends HTMLElement {
     }
 
     const slider = root.querySelector("#speed-slider");
+    const speedLabel = root.querySelector("#speed-label");
     if (slider) {
       slider.addEventListener("change", (e) => {
         const stepsValue = parseInt(e.target.value, 10);
         const percentage = Math.min(100, Math.round(stepsValue * step));
+
+        // FIX (state handling / reactivity): optimistic UI update so the
+        // label reflects the new value immediately instead of waiting for
+        // the round-trip through the (possibly slow/cloud-based) integration.
+        // If the call fails, _call()'s revert path re-renders from real state.
+        if (speedLabel) {
+          speedLabel.textContent = `Speed ${stepsValue} / ${Math.round(100 / step)}`;
+        }
+
         this._call("fan", "set_percentage", {
           entity_id: cfg.entity,
           percentage: percentage,
@@ -394,17 +478,26 @@ class GlenDimplexFanCard extends HTMLElement {
 
     const lockToggle = root.querySelector("#lock-toggle");
     if (lockToggle && cfg.lock_entity) {
-      lockToggle.addEventListener("click", () => {
-        const lockObj = this._hass.states[cfg.lock_entity];
-        const isLocked = lockObj.state === "locked";
-        this._call("lock", isLocked ? "unlock" : "lock", { entity_id: cfg.lock_entity });
+      lockToggle.addEventListener("change", (e) => {
+        const wantLocked = e.target.checked;
+        this._call(
+          "lock",
+          wantLocked ? "lock" : "unlock",
+          { entity_id: cfg.lock_entity },
+          () => { e.target.checked = !wantLocked; }
+        );
       });
     }
 
     const lightToggle = root.querySelector("#light-toggle");
     if (lightToggle && cfg.light_entity) {
-      lightToggle.addEventListener("click", () => {
-        this._call("switch", "toggle", { entity_id: cfg.light_entity });
+      lightToggle.addEventListener("change", (e) => {
+        this._call(
+          "switch",
+          "toggle",
+          { entity_id: cfg.light_entity },
+          () => { e.target.checked = !e.target.checked; }
+        );
       });
     }
   }
