@@ -1,8 +1,8 @@
-name: Glen Dimplex Fan
+name: Glen Dimplex DuoCool Smart 2-in-1 Fan
 products:
   - id: e1n4jv9w
     manufacturer: Glen Dimplex
-    model: DUOCOOL Smart Fan
+    model: DuoCool Smart 2-in-1 Fan
 entities:
   - entity: fan
     dps:
