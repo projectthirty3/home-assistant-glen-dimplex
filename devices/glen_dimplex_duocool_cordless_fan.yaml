@@ -1,8 +1,8 @@
-name: Glen Dimplex Fan
+name: Glen Dimplex DuoCool Smart Cordless 2-in-1 Fan
 products:
   - id: e1n4ly4c
     manufacturer: Glen Dimplex
-    model: DUOCOOL Smart Fan Portable
+    model: DuoCool Smart Cordless 2-in-1 Fan
 entities:
   - entity: fan
     dps:
